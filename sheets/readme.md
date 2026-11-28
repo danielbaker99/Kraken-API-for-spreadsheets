@@ -1,4 +1,4 @@
-Using Windows credentials create generic credentials for the Kraken API keys
+Using Windows credentials create generic credentials for the Kraken API keys<br>
 Name:KrakenExcel_PrivateKey
 Username: Kraken
 Password: {secret API key}
