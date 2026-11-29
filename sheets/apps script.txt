@@ -1,72 +1,3 @@
-function UpdateSolanaCells() {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("USDC Solana");
-  const credentials = getKrakenCredentials();
-  const fees = JSON.parse(
-    KAPI_Funding(
-      {
-        'method': "get", 
-        'path': "/funding/v1/fees/4009215f-1d7e-462b-948a-a0af1d292157",
-        'query': {'amount': sheet.getRange("B2").getValue()},
-      },
-      false,
-      credentials)
-    )
-  sheet.getRange("B7").setValue(Number(fees['fee']['amount']));
-  sheet.getRange("B8").setValue(Number(fees['gross_amount']['amount']));
-  sheet.getRange("B1").setValue(
-    JSON.parse(
-      KAPI_Public("Ticker", {"pair": "USDC/GBP"})
-    ).result['USDC/GBP'].a[0]
-  );
-  const balanceData = JSON.parse(KAPI_Private("Balance", {}, credentials));
-  if (balanceData.error && balanceData.error.length) {
-    throw new Error(balanceData.error.join("; "));
-  }
-  sheet.getRange("B3").setValue(balanceData.result.USDC ?? "0");
-  sheet.getRange("B5").setValue(balanceData.result.ZGBP ?? "0")
-  const MakerTakerFee = JSON.parse(KAPI_Private("TradeVolume", { pair: 'USDCGBP' }, credentials))
-  if (MakerTakerFee.error && MakerTakerFee.error.length) {
-    throw new Error(MakerTakerFee.error.join("; "));
-  }
-  sheet.getRange("B17").setValue(MakerTakerFee.result.fees_maker.USDCGBP.fee / 100);
-  sheet.getRange("B18").setValue(MakerTakerFee.result.fees.USDCGBP.fee / 100);
-}
-
-function UpdateLightningCells() {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Bitcoin lightning");
-  const credentials = getKrakenCredentials();
-  const fees = JSON.parse(
-      KAPI_Funding(
-        {
-        'method': "get", 
-        'path': "/funding/v1/fees/1ac8da36-8eec-4ed0-977a-82e4b50f2e49",
-        'query': {'amount': sheet.getRange("D2").getValue()},
-        },
-        false,
-        credentials
-      )
-  )
-  sheet.getRange("B7").setValue(Number(fees.fee_details.fee_percentage / 100));
-  sheet.getRange("B7").setNumberFormat('0.00%');
-  sheet.getRange("B8").setValue(Number(fees['gross_amount']['amount']));
-  sheet.getRange("B1").setValue(
-    JSON.parse(
-      KAPI_Public("Ticker", {"pair": "BTC/GBP"})
-    ).result['BTC/GBP'].a[0]
-  );
-  const balanceData = JSON.parse(KAPI_Private("Balance", {}, credentials));
-  if (balanceData.error && balanceData.error.length) {
-    throw new Error(balanceData.error.join("; "));
-  }
-  sheet.getRange("B3").setValue(balanceData.result.XXBT ?? "0");
-  sheet.getRange("B5").setValue(balanceData.result.ZGBP ?? "0")
-  const MakerTakerFee = JSON.parse(KAPI_Private("TradeVolume", { pair: 'BTCGBP' }, credentials))
-  if (MakerTakerFee.error && MakerTakerFee.error.length) {
-    throw new Error(MakerTakerFee.error.join("; "));
-  }
-  sheet.getRange("B17").setValue(MakerTakerFee.result.fees_maker.XXBTZGBP.fee / 100);
-}
-
 function getKrakenCredentials() {
   const properties = PropertiesService.getScriptProperties();
   const apiKey = properties.getProperty("KRAKEN_API_KEY");
@@ -127,31 +58,32 @@ function nested_query(params){
   return pairs.join("&");
 }
 
-function KAPI_Private( endpoint, parameters, credentials) {
-  const api_key = credentials.apiKey
-  const api_secret = credentials.apiSecret
-  const api_path = Utilities.newBlob('/0/private/' + endpoint).getBytes()
-  Utilities.sleep(Math.random() * 100)
-  const api_nonce = Date.now().toString()
-  const api_post = JSON.stringify(
-    Object.assign({"nonce": api_nonce}, parameters)
-  )
+function signature(nonce, api_path, body=null, SecretKey){
   const api_sha256 = Utilities.computeDigest(
     Utilities.DigestAlgorithm.SHA_256, 
-    api_nonce + api_post
+    nonce + body
   )
   const api_hmac = Utilities.computeHmacSignature(
     Utilities.MacAlgorithm.HMAC_SHA_512, 
     api_path.concat(api_sha256), 
-    api_secret
+    SecretKey
   )
-  const api_signature = Utilities.base64Encode(api_hmac)
+  return Utilities.base64Encode(api_hmac)
+}
 
+function KAPI_Private(credentials, endpoint, body=null) {
+  Utilities.sleep(Math.random() * 100)
+  const api_path = Utilities.newBlob('/0/private/' + endpoint).getBytes()
+  const nonce = Date.now().toString()
+  const APIbody = JSON.stringify(
+    Object.assign({"nonce": nonce}, body)
+  )
+  const api_signature = signature(nonce, api_path, APIbody, credentials.apiSecret)
   const http_options = {
     'method': 'post', 
-    'payload': api_post, 
+    'payload': APIbody, 
     'headers': {
-      'API-Key': api_key, 
+      'API-Key': credentials.apiKey, 
       'API-Sign': api_signature,
       'Content-Type': 'application/json'
     }
@@ -173,96 +105,87 @@ function KAPI_Public(endpoint, parameters) {
   return api_data
 }
 
-function KAPI_Funding({    
-    method,
-    path,
-    query = null,
-    body = null
-  },
-  nestedQuery,
-  credentials){
-  const api_key = credentials.apiKey;
-  const api_secret = credentials.apiSecret;
-  const BASE_URL = "https://api.kraken.com"
-  Utilities.sleep(Math.random() * 100)
-  const nonce = Date.now().toString()
-  const queryuri = query === null
-    ? null
-    : (nestedQuery ? nested_query(query) : flat_query(query));
+function KAPI_Funding(  
+  credentials,
+  method,
+  path,
+  query = null,
+  body = null,
+  nestedQuery=false,
+){
+    const BASE_URL = "https://api.kraken.com"
+    Utilities.sleep(Math.random() * 100)
+    const nonce = Date.now().toString()
+    const queryuri = query === null
+      ? null
+      : (nestedQuery ? nested_query(query) : flat_query(query));
 
-  const signed_path = queryuri === null ? path : path + "?" + queryuri;
-  const pathBytes = Utilities.newBlob(signed_path).getBytes();
-  const api_post = body === null ? "" : JSON.stringify(body);
+    const signed_path = queryuri === null ? path : path + "?" + queryuri;
+    const pathBytes = Utilities.newBlob(signed_path).getBytes();
+    const api_post = body === null ? "" : JSON.stringify(body);
+    api_signature = signature(nonce, pathBytes, api_post, credentials.apiSecret)
+    let options = {
+      method: method.toLowerCase(),
+      headers: {
+        'API-Key': credentials.apiKey,
+        'API-Sign': api_signature,
+        'API-Nonce': nonce
+      }
+    };
 
-  const api_sha256 = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256, 
-    nonce + api_post
-  )
-
-  const api_hmac = Utilities.computeHmacSignature(
-    Utilities.MacAlgorithm.HMAC_SHA_512, 
-    pathBytes.concat(api_sha256), 
-    api_secret
-  )
-  const signature = Utilities.base64Encode(api_hmac)
-  let options = {
-    method: method.toLowerCase(),
-    headers: {
-      'API-Key': api_key,
-      'API-Sign': signature,
-      'API-Nonce': nonce
+    if (body != null) {
+      options.contentType = 'application/json';
+      options.payload = api_post;
     }
-  };
 
-  if (body != null) {
-    options.contentType = 'application/json';
-    options.payload = api_post;
+  options.muteHttpExceptions = true;
+  const response = UrlFetchApp.fetch(BASE_URL + signed_path, options);
+  const status = response.getResponseCode();
+  const text = response.getContentText();
+  if (status === 429) {
+    const responseHeaders = response.getAllHeaders();
+    const retryHeader = Object.keys(responseHeaders)
+      .find(key => key.toLowerCase() === "retry-after");
+
+    const retryAfter = retryHeader
+      ? responseHeaders[retryHeader]
+      : "not supplied";
+
+    throw new Error(
+      `Kraken HTTP 429. Retry-After: ${retryAfter}. Body: ${text}`
+    );
   }
-
-options.muteHttpExceptions = true;
-const response = UrlFetchApp.fetch(BASE_URL + signed_path, options);
-const status = response.getResponseCode();
-const text = response.getContentText();
-if (status === 429) {
-  const responseHeaders = response.getAllHeaders();
-  const retryHeader = Object.keys(responseHeaders)
-    .find(key => key.toLowerCase() === "retry-after");
-
-  const retryAfter = retryHeader
-    ? responseHeaders[retryHeader]
-    : "not supplied";
-
-  throw new Error(
-    `Kraken HTTP 429. Retry-After: ${retryAfter}. Body: ${text}`
-  );
-}
-if (status < 200 || status >= 300) {
-  throw new Error(`Kraken HTTP ${status}: ${text}`);
-}
-return text;
-}
+  if (status < 200 || status >= 300) {
+    throw new Error(`Kraken HTTP ${status}: ${text}`);
+  }
+  return text;
+  }
 
 function ListFundingMethods(){
+  // https://docs.kraken.com/api-reference/funding-beta/list-funding-methods
   const credentials = getKrakenCredentials(); 
-  const params = {
-    'method': "get", 
-    'path': "/funding/v1/methods/withdraw",
-    'params': {
-        'asset':{
-          "class": 'currency', 
-          'name': 'BTC'
-        }
+  const query = {
+    'asset':{
+      "class": 'currency', 
+      'name': 'BTC'
     }
   }
-  result = KAPI_Funding(params, true, credentials)
+  
+  result = KAPI_Funding(
+    credentials,
+    "GET", 
+    "/funding/v1/methods/withdraw",
+    query,
+    null,
+    true,
+  )
   console.log(JSON.stringify((JSON.parse(result)),null, 2))
 }
 
 function CreateFundingWithdrawal(){
-// Create Funding Withdrawal
 // https://docs.kraken.com/api-reference/funding-beta/create-funding-withdrawal
 const credentials = getKrakenCredentials(); 
-body = {
+const body = {
   "scope": {"method_id": "4009215f-1d7e-462b-948a-a0af1d292157"},
   "address_id": "AB6VFFC-XJIVH-5HUFRY",
   "amount": {
@@ -282,10 +205,101 @@ body = {
   }
 }
 
-params = {
-  'method': "POST", 
-  'path': "/funding/v1/withdrawals",
-  'body': body 
+const result = KAPI_Funding(
+  credentials,
+  "POST",
+  "/funding/v1/withdrawals",
+  query = null,
+  body, 
+  nested_query = false, 
+)
+// console.log(JSON.stringify((JSON.parse(result)),null, 2))
 }
-KAPI_Funding(params, false, credentials)
+
+function GetWithdrawalMethods(){
+  // https://docs.kraken.com/api-reference/funding/get-withdrawal-methods
+  const credentials = getKrakenCredentials(); 
+  result = KAPI_Private(
+    credentials,
+    "WithdrawMethods", 
+    null, 
+  )
+  console.log(JSON.stringify((JSON.parse(result)),null, 2))
+}
+
+function UpdateSolanaCells() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("USDC Solana");
+  const credentials = getKrakenCredentials();
+  const fees = JSON.parse(
+    KAPI_Funding(
+        credentials,
+        "GET", 
+        "/funding/v1/fees/4009215f-1d7e-462b-948a-a0af1d292157",
+        {'amount': sheet.getRange("B2").getValue()},
+        null,
+        false
+    )
+  )
+  sheet.getRange("B7").setValue(Number(fees['fee']['amount']));
+  sheet.getRange("B8").setValue(Number(fees['gross_amount']['amount']));
+  sheet.getRange("B1").setValue(
+    JSON.parse(
+      KAPI_Public("Ticker", {"pair": "USDC/GBP"})
+    ).result['USDC/GBP'].a[0]
+  );
+
+  const balanceData = JSON.parse(KAPI_Private(credentials, "Balance"));
+  if (balanceData.error && balanceData.error.length) {
+    throw new Error(balanceData.error.join("; "));
+  }
+  sheet.getRange("B3").setValue(balanceData.result.USDC ?? "0");
+  sheet.getRange("B5").setValue(balanceData.result.ZGBP ?? "0")
+  const MakerTakerFee = JSON.parse(KAPI_Private(
+      credentials, 
+      "TradeVolume", 
+      { pair: 'USDCGBP' }
+  ))
+  if (MakerTakerFee.error && MakerTakerFee.error.length) {
+    throw new Error(MakerTakerFee.error.join("; "));
+  }
+  sheet.getRange("B17").setValue(MakerTakerFee.result.fees_maker.USDCGBP.fee / 100);
+  sheet.getRange("B18").setValue(MakerTakerFee.result.fees.USDCGBP.fee / 100);
+}
+
+function UpdateLightningCells() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Bitcoin lightning");
+  const credentials = getKrakenCredentials();
+  const fees = JSON.parse(
+    KAPI_Funding(
+        credentials,
+        "GET",
+        "/funding/v1/fees/1ac8da36-8eec-4ed0-977a-82e4b50f2e49",
+        {'amount': sheet.getRange("D2").getValue()},
+        null,
+        false,
+    )
+  )
+  sheet.getRange("B7").setValue(Number(fees.fee_details.fee_percentage / 100));
+  sheet.getRange("B7").setNumberFormat('0.00%');
+  sheet.getRange("B8").setValue(Number(fees['gross_amount']['amount']));
+  sheet.getRange("B1").setValue(
+    JSON.parse(
+      KAPI_Public("Ticker", {"pair": "BTC/GBP"})
+    ).result['BTC/GBP'].a[0]
+  );
+  const balanceData = JSON.parse(KAPI_Private(credentials, "Balance"));
+  if (balanceData.error && balanceData.error.length) {
+    throw new Error(balanceData.error.join("; "));
+  }
+  sheet.getRange("B3").setValue(balanceData.result.XXBT ?? "0");
+  sheet.getRange("B5").setValue(balanceData.result.ZGBP ?? "0")
+  const MakerTakerFee = JSON.parse(KAPI_Private(
+      credentials,
+      "TradeVolume", 
+      { pair: 'BTCGBP' }
+  ))
+  if (MakerTakerFee.error && MakerTakerFee.error.length) {
+    throw new Error(MakerTakerFee.error.join("; "));
+  }
+  sheet.getRange("B17").setValue(MakerTakerFee.result.fees_maker.XXBTZGBP.fee / 100);
 }
