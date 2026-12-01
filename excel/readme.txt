@@ -20,10 +20,6 @@ in the tools, references menu select: Microsoft Scripting Runtime, Microsoft XML
 Import the .bas modules
 the examples that use the Kraken API public, private and funding endpoints can be found in the module KrakenExcelClient
 
-To use the add-in create a workbook and add a reference to the add in file
-Example function:
-Private Function test()
-Dim result As Scripting.Dictionary
-Set result = KrakenProject.ParseJson(KrakenProject.KAPIPublic("/0/public/Time"))
-test = result("result")("unixtime")
-End Function
+To use the spreadsheet "Kraken API misc.xlsm"
+add a reference to the spreadsheet krakenlibrary.xlam
+
